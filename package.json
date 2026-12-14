@@ -1,0 +1,17 @@
+{
+  "name": "yiji-ledger",
+  "version": "1.0.0",
+  "private": true,
+  "description": "一记 · 记账 App（Capacitor Android 壳）",
+  "scripts": {
+    "sync:android": "cap sync android",
+    "add:android": "cap add android"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.7.1"
+  },
+  "dependencies": {
+    "@capacitor/core": "8.7.1",
+    "@capacitor/android": "8.7.1"
+  }
+}

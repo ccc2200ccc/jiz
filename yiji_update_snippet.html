@@ -1,0 +1,155 @@
+<!-- ============================================================
+     一记 · 应用内更新弹窗（自包含片段，注入在 </body> 前）
+     ------------------------------------------------------------
+     只做三件事，不碰 App 任何既有 CSS / JS / DOM：
+       1. 启动时查 GitHub Releases 最新正式版
+       2. 比对本机 APP_VERSION，发现更新弹一张纯白小卡
+       3. 立即下载 → 打开 Release 页；稍后 / 本版本不再提示 → 缓存
+     占位符由 GitHub Actions 构建时自动替换：
+       __APP_VERSION__  → tag 去掉 v（或 0.0.<run_number>）
+       __GITHUB_REPO__  → github.repository（owner/repo）
+     ============================================================ -->
+<style>
+  #yijiUpdateMask {
+    position: fixed; inset: 0; z-index: 99999;
+    display: none; align-items: center; justify-content: center;
+    background: rgba(0, 0, 0, .28); padding: 24px;
+    box-sizing: border-box;
+  }
+  #yijiUpdateMask.show { display: flex; }
+  #yijiUpdateCard {
+    width: 100%; max-width: 320px; background: #FFFFFF;
+    border-radius: 16px; border: 0;
+    box-shadow: 0 1px 2px rgba(38, 50, 70, .04);
+    padding: 22px 20px 18px; box-sizing: border-box;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  #yijiUpdateCard .yu-head { display: flex; align-items: center; gap: 8px; }
+  #yijiUpdateCard .yu-title { font-size: 16px; font-weight: 650; color: #1d1d1f; letter-spacing: -.2px; }
+  #yijiUpdateCard .yu-ver { font-size: 11px; font-weight: 600; color: #3B82F6;
+    background: rgba(59,130,246,.10); padding: 2px 8px; border-radius: 999px; }
+  #yijiUpdateCard .yu-body {
+    font-size: 12px; line-height: 1.65; color: #8E8E93;
+    margin: 14px 0 18px; max-height: 148px; overflow-y: auto;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  #yijiUpdateCard .yu-actions { display: flex; align-items: center; gap: 10px; }
+  #yijiUpdateCard .yu-btn {
+    appearance: none; border: 0; cursor: pointer; font-family: inherit;
+    font-size: 12px; font-weight: 500; border-radius: 999px;
+    padding: 9px 0; transition: opacity .12s ease, transform .12s ease;
+  }
+  #yijiUpdateCard .yu-btn:active { transform: scale(.97); }
+  #yijiUpdateCard .yu-later, #yijiUpdateCard .yu-skip {
+    flex: 1 1 auto; background: transparent; color: #8E8E93;
+  }
+  #yijiUpdateCard .yu-skip { font-size: 11px; }
+  #yijiUpdateCard .yu-go { flex: 0 0 106px; background: #3B82F6; color: #FFFFFF; font-weight: 600; }
+</style>
+<div id="yijiUpdateMask" aria-hidden="true">
+  <div id="yijiUpdateCard" role="dialog" aria-label="版本更新">
+    <div class="yu-head"><span class="yu-title">发现新版本</span><span class="yu-ver" id="yijiUpdateVer"></span></div>
+    <div class="yu-body" id="yijiUpdateBody"></div>
+    <div class="yu-actions">
+      <button class="yu-btn yu-later" id="yijiUpdateLater">稍后</button>
+      <button class="yu-btn yu-skip" id="yijiUpdateSkip">不再提示</button>
+      <button class="yu-btn yu-go" id="yijiUpdateGo">立即下载</button>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  'use strict';
+  var APP_VERSION = '__APP_VERSION__';
+  var REPO = '__GITHUB_REPO__';
+  var CHECK_CACHE = 'yiji_update_check';
+  var SKIP_KEY = 'yiji_update_skip';
+  var SNOOZE_MS = 24 * 3600 * 1000;   // 稍后：24 小时
+  var CACHE_MS = 6 * 3600 * 1000;     // 检查缓存：6 小时（GitHub API 匿名 60 次/小时）
+
+  // 未注入版本号 / 仓库名、或本地 file:// 打开时，安静跳过
+  if (!/^\d/.test(APP_VERSION) || !/^[\w.-]+\/[\w.-]+$/.test(REPO)) return;
+  if (location.protocol === 'file:') return;
+
+  var mask = document.getElementById('yijiUpdateMask');
+  var verEl = document.getElementById('yijiUpdateVer');
+  var bodyEl = document.getElementById('yijiUpdateBody');
+  var releaseUrl = '';
+
+  function tap() { if (window.Haptic) window.Haptic.tap('select'); }
+  function read(key) { try { return JSON.parse(localStorage.getItem(key)); } catch (e) { return null; } }
+  function write(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
+  function close() { mask.classList.remove('show'); mask.setAttribute('aria-hidden', 'true'); }
+
+  function cmp(a, b) {
+    var x = String(a).replace(/^v/, '').split('.'), y = String(b).replace(/^v/, '').split('.');
+    for (var i = 0; i < Math.max(x.length, y.length); i++) {
+      var m = parseInt(x[i], 10) || 0, n = parseInt(y[i], 10) || 0;
+      if (m !== n) return m > n ? 1 : -1;
+    }
+    return 0;
+  }
+  function esc(s) { var d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
+
+  function show(rel) {
+    var tag = rel.tag_name || '';
+    if (cmp(tag, APP_VERSION) <= 0) return;
+    var skip = read(SKIP_KEY);
+    if (skip && skip === tag) return;
+    var snooze = read(CHECK_CACHE);
+    if (snooze && snooze.snoozeUntil && Date.now() < snooze.snoozeUntil) return;
+
+    releaseUrl = rel.html_url || ('https://github.com/' + REPO + '/releases/latest');
+    // 有 APK 资产时直接给下载链接，省一次页面跳转
+    var assets = rel.assets || [];
+    for (var i = 0; i < assets.length; i++) {
+      if (/\.apk$/i.test(assets[i].name || '')) { releaseUrl = assets[i].browser_download_url; break; }
+    }
+    verEl.textContent = tag;
+    var body = (rel.body || '修复若干问题，建议更新。').trim();
+    bodyEl.innerHTML = esc(body.slice(0, 600)) + (body.length > 600 ? '\n…' : '');
+    mask.classList.add('show');
+    mask.setAttribute('aria-hidden', 'false');
+  }
+
+  function snooze() { write(CHECK_CACHE, { ts: Date.now(), snoozeUntil: Date.now() + SNOOZE_MS }); close(); }
+
+  document.getElementById('yijiUpdateLater').addEventListener('click', function () { tap(); snooze(); });
+  document.getElementById('yijiUpdateSkip').addEventListener('click', function () {
+    tap(); write(SKIP_KEY, verEl.textContent); close();
+  });
+  document.getElementById('yijiUpdateGo').addEventListener('click', function () {
+    tap(); close();
+    if (!releaseUrl) return;
+    try {
+      var w = window.open(releaseUrl, '_system');   // Capacitor：交给系统浏览器
+      if (!w) window.open(releaseUrl, '_blank');
+    } catch (e) { try { location.href = releaseUrl; } catch (e2) {} }
+  });
+  mask.addEventListener('click', function (e) { if (e.target === mask) { tap(); snooze(); } });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && mask.classList.contains('show')) { tap(); snooze(); }
+  }, true);
+
+  function check(force) {
+    var c = read(CHECK_CACHE);
+    if (!force && c && c.ts && Date.now() - c.ts < CACHE_MS) return;
+    if (!window.fetch) return;
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 7000) : 0;
+    fetch('https://api.github.com/repos/' + REPO + '/releases/latest', {
+      headers: { 'Accept': 'application/vnd.github+json' },
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (rel) {
+        clearTimeout(timer);
+        if (!rel || rel.draft || rel.prerelease) { write(CHECK_CACHE, { ts: Date.now() }); return; }
+        write(CHECK_CACHE, { ts: Date.now() });
+        show(rel);
+      }).catch(function () { clearTimeout(timer); });
+  }
+
+  window.YijiUpdate = { check: check, version: APP_VERSION };
+  setTimeout(function () { check(false); }, 1200);   // 避开首屏渲染
+})();
+</script>
