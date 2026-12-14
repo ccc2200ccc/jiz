@@ -14,6 +14,25 @@ android/                       已生成的 Android 工程（含 gradle wrapper�
 .github/workflows/build-apk.yml 打包 + 发 Release
 ```
 
+## ⚠️ Actions 页显示「No workflows found / There are no workflow runs yet」
+
+这不是打包失败，而是 **GitHub 根本没读到 workflow 文件，构建一次都没开始**。
+按下面四条依次核对，99% 卡在第一条：
+
+1. **文件必须在仓库根目录的 `.github/workflows/` 下，不能多套一层文件夹。**
+   zip 解压后如果得到 `一记-GitHub打包APK工程/.github/...`，要**把里面那一层的内容**推上去，
+   而不是把这个文件夹整个放进仓库。正确结果：仓库 Code 页第一层就能看到 `.github`、`www`、`android`。
+2. **`.github` 是隐藏文件夹**，用 GitHub 网页「Add file → Upload files」上传时经常漏选。
+   最稳的是用命令行 `git add .`（它连隐藏目录一起加），推完在仓库 Code 页确认
+   `.github/workflows/build-apk.yml` 存在。
+3. **文件要在默认分支上**（通常是 `main`）。传到别的分支，Actions 左侧不会列出 workflow。
+   本工作流已改成「任何分支 push 都触发」，不挑分支名。
+4. **仓库要允许 Actions**：Settings → Actions → General → 「Allow all actions and reusable workflows」；
+   同一页的 Workflow permissions 选 **Read and write permissions**（发 Release 需要写权限）。
+
+确认后在仓库做一次新提交（哪怕改一下 README），或到 Actions 页点 **Run workflow** 手动触发；
+左侧出现「打包 Android APK」且中间出现运行记录，才算真正开始跑。
+
 ## 三步出 APK
 
 1. GitHub 新建**公开仓库**（公开仓库 Actions 免费额度最宽松），把本目录全部推上去：
