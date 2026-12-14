@@ -1,5 +1,6 @@
 name: 打包 Android APK
 
+# 不限制分支名：任何分支的 push 都触发，避免默认分支不叫 main/master 时静默不跑
 on: [push, workflow_dispatch]
 
 permissions:
@@ -25,9 +26,6 @@ jobs:
           java-version: '21'
           cache: 'gradle'
 
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: 安装依赖
         run: npm ci
 
@@ -44,8 +42,18 @@ jobs:
 
       - name: 确保编译 SDK
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
+          ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKM" ]; then SDKM="$(command -v sdkmanager || true)"; fi
+          if [ -z "$SDKM" ] || [ ! -x "$SDKM" ]; then
+            echo "找不到 sdkmanager，打印 SDK 目录以便排查："
+            ls -la "$ANDROID_HOME" "$ANDROID_HOME/cmdline-tools" 2>/dev/null || true
+            exit 1
+          fi
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "sdkmanager: $SDKM"
+          yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          "$SDKM" --install "platforms;android-36" "build-tools;36.0.0"
 
       - name: 同步 Web 资源到 Android 工程
         run: npx cap sync android
