@@ -8,6 +8,7 @@
 <meta name="apple-mobile-web-app-title" content="一记">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#F4F4F4">
+<meta name="color-scheme" content="light">
 <title>一记 · 全 App 白色液态玻璃</title>
 <style>
 /* ===== 一记 · Refined Liquid Glass =====
@@ -5922,6 +5923,16 @@ html body #homePage > .home-scroll > .trend-card { position: relative !important
   }
 }
 
+</style>
+
+<!-- ===== Android WebView 深色模式兜底（不改任何既有样式，只追加最终优先级） ===== -->
+<style>
+  :root, html { color-scheme: light !important; }
+  html, body, html body {
+    background-color: #F4F4F4 !important;
+    background-image: none !important;
+  }
+  html body .app { background-color: #F4F4F4 !important; }
 </style>
 </head>
 
