@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 窗口底色与网页最底色一致：抖音消息页那种中性浅灰 -->
+    <color name="yiji_window_bg">#F4F4F4</color>
+</resources>
