@@ -1,0 +1,79 @@
+name: 打包 Android APK
+
+on: [push, workflow_dispatch]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'gradle'
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 注入版本号与仓库名
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="0.0.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "APP_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          sed -i "s|__APP_VERSION__|${VERSION}|g; s|__GITHUB_REPO__|${{ github.repository }}|g" www/index.html
+          echo "已注入版本 ${VERSION}，仓库 ${{ github.repository }}"
+
+      - name: 确保编译 SDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
+
+      - name: 同步 Web 资源到 Android 工程
+        run: npx cap sync android
+
+      - name: 构建 Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: 整理产物
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/debug/app-debug.apk "out/一记-v${APP_VERSION}.apk"
+          ls -lh out/
+
+      - name: 上传 APK 制品
+        uses: actions/upload-artifact@v4
+        with:
+          name: 一记-APK-v${{ env.APP_VERSION }}
+          path: out/*.apk
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: 发布正式 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 一记 v${{ env.APP_VERSION }}
+          files: out/*.apk
+          generate_release_notes: true
