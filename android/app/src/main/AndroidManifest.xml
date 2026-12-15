@@ -38,4 +38,6 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- @capacitor/haptics 原生振动需要（Android WebView 无 navigator.vibrate） -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 </manifest>
