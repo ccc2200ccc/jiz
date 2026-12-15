@@ -5974,6 +5974,12 @@ html body #homePage > .home-scroll > .trend-card { position: relative !important
   html body #statsPage #categoryList .category-value {
     color: #EA7F5B !important;
   }
+/* ============================================================
+   空账本主数字固定近黑（最高幂等兜底）
+   旧版本里 .balance 直接取 var(--expense)=#EA7F5B，导致「本月尚未记账」
+   时 ¥ 0.00 也飘红；这里用高特异性把「无任何支出语义」的状态钉成近黑，
+   有支出(.has-expense) / 负数 / 超预算三态完全不受影响。
+   ============================================================ */
 </style>
 <script>
 /* 系统长按菜单兜底：contextmenu / selectstart 全站拦掉（账单 500ms 长按走
@@ -6140,6 +6146,17 @@ window.Haptic = (function(){
     </div>
     <div class="section-card">
       <div class="category-row" onclick="exportCSV()"><div class="category-icon">📤</div><div class="category-name">导出账单</div><div class="category-value">›</div></div>
+    </div>
+    <!-- 版本与更新：通道地址可配置、可自检，避免手机查错地址或有缓存不弹窗 -->
+    <div class="section-card" id="yuCard">
+      <div class="card-title-row"><div class="card-title">版本与更新</div><div class="card-more" id="yuVer">—</div></div>
+      <div class="yu-line"><span class="yu-label">更新通道</span><input id="yuChannel" class="yu-input" type="text" spellcheck="false" autocomplete="off" placeholder="https://..."></div>
+      <div class="yu-info" id="yuInfo">读取中…</div>
+      <div class="yu-btns">
+        <button type="button" class="yu-btn" id="yuTest">测试连接</button>
+        <button type="button" class="yu-btn" id="yuCheck">检查更新</button>
+        <button type="button" class="yu-btn ghost" id="yuReset">重置状态</button>
+      </div>
     </div>
   </section>
 
@@ -9190,6 +9207,33 @@ void main(){
   }
   #yijiUpdateCard .yu-skip { font-size: 11px; }
   #yijiUpdateCard .yu-go { flex: 0 0 106px; background: #3B82F6; color: #FFFFFF; font-weight: 600; }
+
+html body #homePage .summary-card .balance:not(.has-expense):not(.negative):not(.over-budget),
+html body #homePage .summary-card .balance:not(.has-expense):not(.negative):not(.over-budget) .amt-cur,
+html body #homePage .summary-card .balance:not(.has-expense):not(.negative):not(.over-budget) .amt-sign,
+html body #homePage .summary-card .balance:not(.has-expense):not(.negative):not(.over-budget) .amt-num {
+  color: #1D1D1F !important;
+}
+
+/* 版本与更新设置卡 */
+html body #minePage #yuCard .yu-line { display:flex; align-items:center; gap:10px; margin:10px 0 6px; }
+html body #minePage #yuCard .yu-label { font-size:12px; color:#8E8E93; flex:none; }
+html body #minePage #yuCard .yu-input {
+  flex:1; min-width:0; font-size:12px; padding:7px 9px; border-radius:9px;
+  border:1px solid rgba(38,50,70,.16); background:#FFFFFF; color:#1A1A1A;
+  outline:none; -webkit-user-select:text; user-select:text; -webkit-touch-callout:default;
+}
+html body #minePage #yuCard .yu-input:focus { border-color:#3B82F6; }
+html body #minePage #yuCard .yu-info {
+  font-size:11px; line-height:1.7; color:#8E8E93; word-break:break-all; margin:2px 0 10px;
+}
+html body #minePage #yuCard .yu-btns { display:flex; gap:8px; flex-wrap:wrap; }
+html body #minePage #yuCard .yu-btn {
+  flex:1; min-width:88px; font-size:12px; font-weight:600; padding:8px 10px;
+  border:0; border-radius:9px; background:#3B82F6; color:#FFFFFF;
+}
+html body #minePage #yuCard .yu-btn.ghost { background:#F4F4F4; color:#414961; border:1px solid #E6E8F0; font-weight:400; }
+html body #minePage #yuCard .yu-btn:active { transform:scale(.97); }
 </style>
 <div id="yijiUpdateMask" aria-hidden="true">
   <div id="yijiUpdateCard" role="dialog" aria-label="版本更新">
@@ -9219,7 +9263,15 @@ void main(){
   function metaVer(){try{var m=document.querySelector('meta[name="app-version"]');var v=m&&m.getAttribute('content');
     return (v&&/^\d/.test(v))?v:''}catch(e){return ''}}
   var APP_VERSION = metaVer() || (/^\d/.test('__APP_VERSION__') ? '__APP_VERSION__' : '0.0.0');
-  var CH = String(store(CH_KEY) || DEFAULT_CH).replace(/\/+$/,'');
+  /* 通道地址优先级：本机设置 > 发布时注入 HTML 的 meta > 内置默认。
+     真机 APK 与工具台不同 origin，localStorage 不会共享；发布台把地址写进 meta 后可自动对齐。 */
+  function metaCh(){try{var m=document.querySelector('meta[name="yiji-channel"]');var v=m&&m.getAttribute('content');
+    return (v&&/^https?:\/\//i.test(v))?v.replace(/\/+$/,''):''}catch(e){return ''}}
+  /* 手动设置（设置卡改的）永远优先；否则发布时注入的 meta 优先于旧的自动 localStorage 值，
+     避免上一版留下的地址把新通道盖掉。 */
+  var MANUAL_KEY='yiji_channel_manual';
+  var CH = String((store(MANUAL_KEY)==='1' ? store(CH_KEY) : (metaCh()||store(CH_KEY))) || DEFAULT_CH)
+             .replace(/\/+$/,'');
   var BUILD = Number(store(BUILD_KEY) || 0) || 0;
   var PENDING = null, lastFront = 0, busy = false;
 
@@ -9292,10 +9344,15 @@ void main(){
   mask.addEventListener('click',function(e){if(e.target===mask){tap();snooze()}});
   document.addEventListener('keydown',function(e){if(e.key==='Escape'&&mask.classList.contains('show')){tap();snooze()}},true);
 
-  function check(force){
+  /* mode: 'boot'=启动(6h 静默缓存) | 'front'=切回前台(60s 冷却，不被 6h 缓存挡住)
+          | 'force'=手动检查(跳过一切缓存) */
+  function check(mode){
     if(busy||!window.fetch)return;
     var c=read(CHECK_CACHE);
-    if(!force&&c&&c.ts&&Date.now()-c.ts<CACHE_MS)return;
+    /* 只有启动检查走 6h 静默缓存；切前台与手动检查都不吃缓存，
+       由 visibilitychange 的 lastFront 60s 节流防抖即可。 */
+    var gap=(mode==='boot')?CACHE_MS:0;
+    if(gap&&c&&c.ts&&Date.now()-c.ts<gap)return;
     busy=true;
     var ctrl=typeof AbortController!=='undefined'?new AbortController():null;
     var timer=ctrl?setTimeout(function(){ctrl.abort()},7000):0;
@@ -9304,18 +9361,79 @@ void main(){
       .then(function(v){
         clearTimeout(timer);busy=false;
         if(!v||v.ok===false)return;
-        write(CHECK_CACHE,{ts:Date.now()});
+        /* 保留「稍后」的 snoozeUntil，别被一次成功检查悄悄清掉 */
+        write(CHECK_CACHE,{ts:Date.now(),snoozeUntil:(c&&c.snoozeUntil)||0});
         if(v.empty)return;
         var nb=Number(v.build)||0;
         if(nb>BUILD)show(v);
       })
       .catch(function(){clearTimeout(timer);busy=false});
   }
-  window.YijiUpdate={check:check,version:APP_VERSION,channel:CH,get build(){return Number(store(BUILD_KEY)||0)||0}};
-  setTimeout(function(){check(false)},1200);                       // 启动自动查
+  /* ===== 版本与更新设置卡 ===== */
+  var yuCard=document.getElementById('yuCard');
+  function stat(){var c=read(CHECK_CACHE)||{};return {
+    version:APP_VERSION,channel:CH,build:Number(store(BUILD_KEY)||0)||0,
+    last:c.ts?new Date(c.ts).toLocaleString('zh-CN',{hour12:false}):'从未',
+    snooze:c.snoozeUntil&&Date.now()<c.snoozeUntil?new Date(c.snoozeUntil).toLocaleString('zh-CN',{hour12:false}):'',
+    skip:read(SKIP_KEY)||''};}
+  function yuPaint(txt){
+    var s=stat(),e=document.getElementById('yuInfo'),v=document.getElementById('yuVer');
+    if(v)v.textContent='v'+s.version;
+    var inp=document.getElementById('yuChannel');
+    if(inp&&document.activeElement!==inp)inp.value=s.channel;
+    if(!e)return;
+    e.innerHTML='本机 build '+s.build+' ｜ 上次检查 '+s.last
+      +(s.snooze?'<br>稍后提醒至 '+s.snooze:'')
+      +(s.skip?'<br>已忽略版本 '+esc(s.skip):'')
+      +(txt?'<br><span style="color:#3B82F6">'+esc(txt)+'</span>':'');
+  }
+  function setCh(raw){
+    var v=String(raw||'').trim().replace(/\/+$/,'');
+    if(!/^https?:\/\//i.test(v))return false;
+    put(CH_KEY,v);put(MANUAL_KEY,'1');CH=v;
+    write(CHECK_CACHE,{});       // 换地址立刻作废旧缓存
+    return true;
+  }
+  var bTest=document.getElementById('yuTest'),bCheck=document.getElementById('yuCheck'),
+      bReset=document.getElementById('yuReset'),inpCh=document.getElementById('yuChannel');
+  if(inpCh)inpCh.addEventListener('change',function(){
+    if(setCh(this.value)){yuPaint('通道已改，点「检查更新」立即验证');tap()}
+    else{yuPaint('地址需以 http:// 或 https:// 开头');this.value=CH}
+  });
+  if(bTest)bTest.addEventListener('click',function(){
+    tap();if(!setCh(inpCh.value)){yuPaint('地址格式不对');return}
+    yuPaint('测试中…');
+    var ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+    var t=ctrl?setTimeout(function(){ctrl.abort()},7000):0;
+    fetch(CH+'/api/app/version?t='+Date.now(),{cache:'no-store',signal:ctrl?ctrl.signal:undefined})
+      .then(function(r){return r.ok?r.json():null})
+      .then(function(v){clearTimeout(t);
+        yuPaint(v?('通道正常：v'+(v.version||'—')+' · build '+Number(v.build||0)+(v.empty?'（尚未发布）':''))
+                    :('读接口返回 HTTP 非 200，检查地址或站点策略'));
+      }).catch(function(e){clearTimeout(t);yuPaint('连接失败：'+((e&&e.message)||'网络不通'))});
+  });
+  if(bCheck)bCheck.addEventListener('click',function(){
+    tap();if(!setCh(inpCh.value)){yuPaint('地址格式不对');return}
+    write(CHECK_CACHE,{});      // 清静默缓存
+    yuPaint('正在检查…');check('force');
+    setTimeout(function(){yuPaint('已触发检查；若通道有新 build 会自动弹窗')},1400);
+  });
+  if(bReset)bReset.addEventListener('click',function(){
+    tap();
+    try{localStorage.removeItem(CHECK_CACHE);localStorage.removeItem(SKIP_KEY);
+        localStorage.removeItem(BUILD_KEY);localStorage.removeItem('yiji_pending_html');
+        localStorage.removeItem(CH_KEY);localStorage.removeItem(MANUAL_KEY)}catch(e){}
+    CH=metaCh()||DEFAULT_CH;
+    if(inpCh)inpCh.value=CH;
+    yuPaint('已重置：清掉稍后/不再提示/本机 build 与手动地址，回到发布通道，点「检查更新」重新弹');
+  });
+  window.YijiUpdate={check:check,version:APP_VERSION,get channel(){return CH},
+    get build(){return Number(store(BUILD_KEY)||0)||0},status:stat,paint:yuPaint};
+  if(yuCard)yuPaint();
+  setTimeout(function(){check('boot')},1200);                       // 启动自动查
   document.addEventListener('visibilitychange',function(){        // 切回前台自动查
     if(document.hidden)return;
-    var n=Date.now();if(n-lastFront<FRONT_GAP)return;lastFront=n;check(false);
+    var n=Date.now();if(n-lastFront<FRONT_GAP)return;lastFront=n;check('front');
   });
 })();
 </script>
