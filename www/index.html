@@ -8,14 +8,16 @@
    document.write 注入，避免顶层 let/const 与旧页冲突。origin 不变，账单数据与
    Capacitor 原生桥接全部保留。 */
 (function(){try{
-  var k='yiji_pending_html',h=localStorage.getItem(k);
-  if(!h)return;
+  var k='yiji_pending_html',html=localStorage.getItem(k);
+  if(!html)return;
   localStorage.removeItem(k);
-  var ch=String(localStorage.getItem('yiji_channel_base')||'https://precious-dango-5e35a8.netlify.app').replace(/\/+$/,'');
-  /* 与通道同源时直接正常导航（Worker 会下发最新 HTML），避免 document.write
-     在解析中的文档上引发顶层 let/const 重复声明 */
-  try{if(new URL(ch).origin===location.origin){location.replace(ch+'/?v='+Date.now());return}}catch(e){}
-  document.open();document.write(h);document.close();
+  function boot(){
+    /* 文档已完整加载后再 open，会彻底清空旧 DOM 并重新解析，不残留重复节点；
+       主数据脚本顶层用 var，重复声明不报 early error；不换 origin，账单与原生桥保留 */
+    document.open();document.write(html);document.close();
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});
+  else boot();
 }catch(e){}})();
 </script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
@@ -6276,18 +6278,18 @@ window.Haptic = (function(){
 <div class="toast" id="toast">账单已保存</div>
 
 <script>
-let bills = JSON.parse(localStorage.getItem('bills') || '[]');
-let budget = Number(localStorage.getItem('budget')) || 6000;
-let currentType = 'expense';
-let deleteIndex = -1;
-let statsPeriod = 'month';
-let editingIndex = -1;
+var bills = JSON.parse(localStorage.getItem('bills') || '[]');
+var budget = Number(localStorage.getItem('budget')) || 6000;
+var currentType = 'expense';
+var deleteIndex = -1;
+var statsPeriod = 'month';
+var editingIndex = -1;
 
-const expenseCategories = [
+var expenseCategories = [
   {name:'餐饮',icon:'🍜'},{name:'交通',icon:'🚇'},{name:'购物',icon:'🛍️'},{name:'居住',icon:'🏠'},
   {name:'娱乐',icon:'🎮'},{name:'医疗',icon:'💊'},{name:'教育',icon:'📚'},{name:'其他',icon:'⋯'}
 ];
-const incomeCategories = [
+var incomeCategories = [
   {name:'工资',icon:'💼'},{name:'奖金',icon:'🎁'},{name:'兼职',icon:'💪'},{name:'理财',icon:'📈'},
   {name:'红包',icon:'🧧'},{name:'退款',icon:'↩️'},{name:'其他',icon:'⋯'}
 ];
@@ -6300,7 +6302,7 @@ function initDateDisplay() {
   document.getElementById('monthSub').textContent = now.getFullYear() + '年 · ' + dayNames[now.getDay()];
 }
 
-const pageIds = { home:'homePage', bills:'billsPage', stats:'statsPage', mine:'minePage' };
+var pageIds = { home:'homePage', bills:'billsPage', stats:'statsPage', mine:'minePage' };
 
 function switchPage(page) {
   if (window.Haptic) Haptic.tap('page');
@@ -6716,7 +6718,7 @@ function exportCSV() {
 }
 
 /* ===== Toast ===== */
-let toastTimer;
+var toastTimer;
 function showToast(message) {
   clearTimeout(toastTimer);
   const toast = document.getElementById('toast'); toast.textContent = message; toast.classList.add('show');
@@ -9262,15 +9264,13 @@ void main(){
     if(!html||!/<html[\s>]/i.test(html))return false;
     try{
       put(BUILD_KEY,PENDING.build);
-      var origin='';try{origin=new URL(CH).origin}catch(e){}
       if(window.parent!==window&&typeof window.parent.__ljYijiRefresh==='function'){
         put('yiji_pending_html',html);
         window.parent.__ljYijiRefresh(html);return true;  // 工具台内嵌：父框架干净重建 iframe
       }
-      /* 跑在通道同源（手机线上版 / 配了 server.url 的 APK）：正常导航到通道根地址，
-         由 Worker 下发最新 HTML。没有 document.write，也就没有解析期词法冲突。 */
-      if(origin&&location.origin===origin){location.replace(CH+'/?v='+PENDING.build);return true}
-      /* 旧 APK 本地打包版：暂存后 reload，由 <head> 引导脚本注入（兼容路径） */
+      /* 统一路径：暂存 HTML 后真实 reload，由 <head> 引导脚本在文档加载完成后
+         document.open/write/close 换页。不依赖通道根地址返回什么，也不换 origin，
+         账单 localStorage 与 Capacitor 原生桥全部保留。 */
       put('yiji_pending_html',html);
       location.reload();return true;
     }catch(e){return false}

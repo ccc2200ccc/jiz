@@ -7,7 +7,6 @@
     "allowMixedContent": false
   },
   "server": {
-    "androidScheme": "https",
-    "url": "https://precious-dango-5e35a8.netlify.app"
+    "androidScheme": "https"
   }
 }
