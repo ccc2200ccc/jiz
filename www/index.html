@@ -2,6 +2,22 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<script>
+/* ===== 发布通道更新引导（必须是最前面的脚本） =====
+   「立即更新」把新版 HTML 暂存 localStorage 后 reload；这里在任何旧 JS 执行前
+   document.write 注入，避免顶层 let/const 与旧页冲突。origin 不变，账单数据与
+   Capacitor 原生桥接全部保留。 */
+(function(){try{
+  var k='yiji_pending_html',h=localStorage.getItem(k);
+  if(!h)return;
+  localStorage.removeItem(k);
+  var ch=String(localStorage.getItem('yiji_channel_base')||'https://precious-dango-5e35a8.netlify.app').replace(/\/+$/,'');
+  /* 与通道同源时直接正常导航（Worker 会下发最新 HTML），避免 document.write
+     在解析中的文档上引发顶层 let/const 重复声明 */
+  try{if(new URL(ch).origin===location.origin){location.replace(ch+'/?v='+Date.now());return}}catch(e){}
+  document.open();document.write(h);document.close();
+}catch(e){}})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -9126,15 +9142,15 @@ void main(){
 
 </script>
 <!-- ============================================================
-     一记 · 应用内更新弹窗（自包含片段，注入在 </body> 前）
+     一记 · 应用内更新弹窗（发布通道版）
      ------------------------------------------------------------
-     只做三件事，不碰 App 任何既有 CSS / JS / DOM：
-       1. 启动时查 GitHub Releases 最新正式版
-       2. 比对本机 APP_VERSION，发现更新弹一张纯白小卡
-       3. 立即下载 → 打开 Release 页；稍后 / 本版本不再提示 → 缓存
-     占位符由 GitHub Actions 构建时自动替换：
-       __APP_VERSION__  → tag 去掉 v（或 0.0.<run_number>）
-       __GITHUB_REPO__  → github.repository（owner/repo）
+     闭环：发布台「③ 发布记账 App」拖 INDEX.HTML 写版本号 →
+       POST /api/app/publish（共用①连接的密钥）
+       → 本机启动 / 切回前台查 /api/app/version
+       → 发现新 build 弹这张纯白小卡
+       → 点「立即更新」拉 /api/app/latest 的 html 就地换页
+     就地换页不换 origin：账单 localStorage、Capacitor 原生振动桥全部保留。
+     不碰 GitHub / Releases / Actions / 重新打包 APK。
      ============================================================ -->
 <style>
   #yijiUpdateMask {
@@ -9180,104 +9196,127 @@ void main(){
     <div class="yu-actions">
       <button class="yu-btn yu-later" id="yijiUpdateLater">稍后</button>
       <button class="yu-btn yu-skip" id="yijiUpdateSkip">不再提示</button>
-      <button class="yu-btn yu-go" id="yijiUpdateGo">立即下载</button>
+      <button class="yu-btn yu-go" id="yijiUpdateGo">立即更新</button>
     </div>
   </div>
 </div>
 <script>
 (function () {
   'use strict';
-  var APP_VERSION = '__APP_VERSION__';
-  var REPO = '__GITHUB_REPO__';
-  var CHECK_CACHE = 'yiji_update_check';
-  var SKIP_KEY = 'yiji_update_skip';
+  var DEFAULT_CH = 'https://precious-dango-5e35a8.netlify.app';
+  var CH_KEY = 'yiji_channel_base', BUILD_KEY = 'yiji_channel_build';
+  var CHECK_CACHE = 'yiji_update_check', SKIP_KEY = 'yiji_update_skip';
   var SNOOZE_MS = 24 * 3600 * 1000;   // 稍后：24 小时
-  var CACHE_MS = 6 * 3600 * 1000;     // 检查缓存：6 小时（GitHub API 匿名 60 次/小时）
+  var CACHE_MS = 6 * 3600 * 1000;     // 静默检查缓存：6 小时
+  var FRONT_GAP = 60 * 1000;          // 切回前台最短检查间隔：1 分钟
 
-  // 未注入版本号 / 仓库名、或本地 file:// 打开时，安静跳过
-  if (!/^\d/.test(APP_VERSION) || !/^[\w.-]+\/[\w.-]+$/.test(REPO)) return;
-  if (location.protocol === 'file:') return;
+  function store(k){try{return localStorage.getItem(k)}catch(e){return null}}
+  function put(k,v){try{localStorage.setItem(k,String(v))}catch(e){}}
+  function read(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}}
+  function write(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+  function metaVer(){try{var m=document.querySelector('meta[name="app-version"]');var v=m&&m.getAttribute('content');
+    return (v&&/^\d/.test(v))?v:''}catch(e){return ''}}
+  var APP_VERSION = metaVer() || (/^\d/.test('__APP_VERSION__') ? '__APP_VERSION__' : '0.0.0');
+  var CH = String(store(CH_KEY) || DEFAULT_CH).replace(/\/+$/,'');
+  var BUILD = Number(store(BUILD_KEY) || 0) || 0;
+  var PENDING = null, lastFront = 0, busy = false;
 
-  var mask = document.getElementById('yijiUpdateMask');
-  var verEl = document.getElementById('yijiUpdateVer');
-  var bodyEl = document.getElementById('yijiUpdateBody');
-  var releaseUrl = '';
+  var mask=document.getElementById('yijiUpdateMask'),
+      verEl=document.getElementById('yijiUpdateVer'),
+      bodyEl=document.getElementById('yijiUpdateBody');
+  if (!mask) return;
+  function tap(){if(window.Haptic)window.Haptic.tap('select')}
+  function esc(s){var d=document.createElement('div');d.textContent=s||'';return d.innerHTML}
+  function close(){mask.classList.remove('show');mask.setAttribute('aria-hidden','true')}
 
-  function tap() { if (window.Haptic) window.Haptic.tap('select'); }
-  function read(key) { try { return JSON.parse(localStorage.getItem(key)); } catch (e) { return null; } }
-  function write(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
-  function close() { mask.classList.remove('show'); mask.setAttribute('aria-hidden', 'true'); }
-
-  function cmp(a, b) {
-    var x = String(a).replace(/^v/, '').split('.'), y = String(b).replace(/^v/, '').split('.');
-    for (var i = 0; i < Math.max(x.length, y.length); i++) {
-      var m = parseInt(x[i], 10) || 0, n = parseInt(y[i], 10) || 0;
-      if (m !== n) return m > n ? 1 : -1;
-    }
-    return 0;
-  }
-  function esc(s) { var d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
-
-  function show(rel) {
-    var tag = rel.tag_name || '';
-    if (cmp(tag, APP_VERSION) <= 0) return;
-    var skip = read(SKIP_KEY);
-    if (skip && skip === tag) return;
-    var snooze = read(CHECK_CACHE);
-    if (snooze && snooze.snoozeUntil && Date.now() < snooze.snoozeUntil) return;
-
-    releaseUrl = rel.html_url || ('https://github.com/' + REPO + '/releases/latest');
-    // 有 APK 资产时直接给下载链接，省一次页面跳转
-    var assets = rel.assets || [];
-    for (var i = 0; i < assets.length; i++) {
-      if (/\.apk$/i.test(assets[i].name || '')) { releaseUrl = assets[i].browser_download_url; break; }
-    }
-    verEl.textContent = tag;
-    var body = (rel.body || '修复若干问题，建议更新。').trim();
-    bodyEl.innerHTML = esc(body.slice(0, 600)) + (body.length > 600 ? '\n…' : '');
-    mask.classList.add('show');
-    mask.setAttribute('aria-hidden', 'false');
-  }
-
-  function snooze() { write(CHECK_CACHE, { ts: Date.now(), snoozeUntil: Date.now() + SNOOZE_MS }); close(); }
-
-  document.getElementById('yijiUpdateLater').addEventListener('click', function () { tap(); snooze(); });
-  document.getElementById('yijiUpdateSkip').addEventListener('click', function () {
-    tap(); write(SKIP_KEY, verEl.textContent); close();
-  });
-  document.getElementById('yijiUpdateGo').addEventListener('click', function () {
-    tap(); close();
-    if (!releaseUrl) return;
-    try {
-      var w = window.open(releaseUrl, '_system');   // Capacitor：交给系统浏览器
-      if (!w) window.open(releaseUrl, '_blank');
-    } catch (e) { try { location.href = releaseUrl; } catch (e2) {} }
-  });
-  mask.addEventListener('click', function (e) { if (e.target === mask) { tap(); snooze(); } });
-  document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && mask.classList.contains('show')) { tap(); snooze(); }
-  }, true);
-
-  function check(force) {
-    var c = read(CHECK_CACHE);
-    if (!force && c && c.ts && Date.now() - c.ts < CACHE_MS) return;
-    if (!window.fetch) return;
-    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 7000) : 0;
-    fetch('https://api.github.com/repos/' + REPO + '/releases/latest', {
-      headers: { 'Accept': 'application/vnd.github+json' },
-      signal: ctrl ? ctrl.signal : undefined
-    }).then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (rel) {
+  var MARK='<meta name="yiji-channel-app" content="yiji">';
+  /* 通道是生图 App / 记账 App 共用的：只在确认通道里确实是记账 App 的
+     INDEX.HTML（发布台注入的归属标记）时才弹窗，绝不把生图 APP 换进来。
+     只在发现新 build 时拉一次完整 HTML，并缓存给「立即更新」直接用。 */
+  var HTML_CACHE=null;
+  function show(v){
+    var nb=Number(v.build)||0, tag='v'+(v.version||nb), key=tag+'#'+nb;
+    var skip=read(SKIP_KEY); if(skip&&skip===key)return;
+    var c=read(CHECK_CACHE); if(c&&c.snoozeUntil&&Date.now()<c.snoozeUntil)return;
+    var ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+    var timer=ctrl?setTimeout(function(){ctrl.abort()},10000):0;
+    fetch(CH+'/api/app/latest?t='+Date.now(),{cache:'no-store',signal:ctrl?ctrl.signal:undefined})
+      .then(function(r){return r.ok?r.json():null})
+      .then(function(d){
         clearTimeout(timer);
-        if (!rel || rel.draft || rel.prerelease) { write(CHECK_CACHE, { ts: Date.now() }); return; }
-        write(CHECK_CACHE, { ts: Date.now() });
-        show(rel);
-      }).catch(function () { clearTimeout(timer); });
+        var html=d&&d.html;
+        if(!html||html.indexOf('yiji-channel-app')<0){put(BUILD_KEY,nb);return}  // 别的 App 占着通道，静默跳过
+        HTML_CACHE=html;
+        PENDING={version:v.version||'',build:nb,notes:v.notes||'',key:key};
+        verEl.textContent=tag;
+        var body=(v.notes||'发布了新版本，建议更新。').trim();
+        bodyEl.innerHTML=esc(body.slice(0,600))+(body.length>600?'\n…':'');
+        mask.classList.add('show');mask.setAttribute('aria-hidden','false');
+      }).catch(function(){clearTimeout(timer)});
   }
+  function snooze(){write(CHECK_CACHE,{ts:Date.now(),snoozeUntil:Date.now()+SNOOZE_MS});close()}
+  /* 换到新版：把 HTML 暂存 localStorage 后重载，由 <head> 里最前面的引导脚本
+     在旧 JS 执行前 document.write 注入。origin 不变 → 账单数据、Capacitor 桥接全保留，
+     也不会和旧页顶层 let/const 撞词法环境（直接 document.write 会报 already declared）。 */
+  function swap(html){
+    if(!html||!/<html[\s>]/i.test(html))return false;
+    try{
+      put(BUILD_KEY,PENDING.build);
+      var origin='';try{origin=new URL(CH).origin}catch(e){}
+      if(window.parent!==window&&typeof window.parent.__ljYijiRefresh==='function'){
+        put('yiji_pending_html',html);
+        window.parent.__ljYijiRefresh(html);return true;  // 工具台内嵌：父框架干净重建 iframe
+      }
+      /* 跑在通道同源（手机线上版 / 配了 server.url 的 APK）：正常导航到通道根地址，
+         由 Worker 下发最新 HTML。没有 document.write，也就没有解析期词法冲突。 */
+      if(origin&&location.origin===origin){location.replace(CH+'/?v='+PENDING.build);return true}
+      /* 旧 APK 本地打包版：暂存后 reload，由 <head> 引导脚本注入（兼容路径） */
+      put('yiji_pending_html',html);
+      location.reload();return true;
+    }catch(e){return false}
+  }
+  function go(){
+    if(!PENDING)return;
+    tap();close();
+    if(HTML_CACHE){if(swap(HTML_CACHE))return}
+    var ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+    var timer=ctrl?setTimeout(function(){ctrl.abort()},10000):0;
+    fetch(CH+'/api/app/latest?t='+Date.now(),{cache:'no-store',signal:ctrl?ctrl.signal:undefined})
+      .then(function(r){return r.ok?r.json():null})
+      .then(function(d){clearTimeout(timer);if(d&&d.html)swap(d.html)})
+      .catch(function(){clearTimeout(timer)});
+  }
+  document.getElementById('yijiUpdateLater').addEventListener('click',function(){tap();snooze()});
+  document.getElementById('yijiUpdateSkip').addEventListener('click',function(){tap();if(PENDING)write(SKIP_KEY,PENDING.key);close()});
+  document.getElementById('yijiUpdateGo').addEventListener('click',go);
+  mask.addEventListener('click',function(e){if(e.target===mask){tap();snooze()}});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape'&&mask.classList.contains('show')){tap();snooze()}},true);
 
-  window.YijiUpdate = { check: check, version: APP_VERSION };
-  setTimeout(function () { check(false); }, 1200);   // 避开首屏渲染
+  function check(force){
+    if(busy||!window.fetch)return;
+    var c=read(CHECK_CACHE);
+    if(!force&&c&&c.ts&&Date.now()-c.ts<CACHE_MS)return;
+    busy=true;
+    var ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+    var timer=ctrl?setTimeout(function(){ctrl.abort()},7000):0;
+    fetch(CH+'/api/app/version?t='+Date.now(),{cache:'no-store',signal:ctrl?ctrl.signal:undefined})
+      .then(function(r){return r.ok?r.json():null})
+      .then(function(v){
+        clearTimeout(timer);busy=false;
+        if(!v||v.ok===false)return;
+        write(CHECK_CACHE,{ts:Date.now()});
+        if(v.empty)return;
+        var nb=Number(v.build)||0;
+        if(nb>BUILD)show(v);
+      })
+      .catch(function(){clearTimeout(timer);busy=false});
+  }
+  window.YijiUpdate={check:check,version:APP_VERSION,channel:CH,get build(){return Number(store(BUILD_KEY)||0)||0}};
+  setTimeout(function(){check(false)},1200);                       // 启动自动查
+  document.addEventListener('visibilitychange',function(){        // 切回前台自动查
+    if(document.hidden)return;
+    var n=Date.now();if(n-lastFront<FRONT_GAP)return;lastFront=n;check(false);
+  });
 })();
 </script>
 
