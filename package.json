@@ -11,7 +11,8 @@
     "@capacitor/cli": "8.7.1"
   },
   "dependencies": {
+    "@capacitor/android": "8.7.1",
     "@capacitor/core": "8.7.1",
-    "@capacitor/android": "8.7.1"
+    "@capacitor/haptics": "8.0.2"
   }
 }

@@ -5934,6 +5934,37 @@ html body #homePage > .home-scroll > .trend-card { position: relative !important
   }
   html body .app { background-color: #F4F4F4 !important; }
 </style>
+
+<!-- ===== App 内禁止长按选中/复制文字，统计页数额统一橙红 ===== -->
+<style>
+  /* 全站禁止文字选择与 iOS/Android 长按呼出菜单；input / textarea 仍可正常输入，
+     只是不再出现选择柄与「复制 / 粘贴」浮层，避免挡住 UI。 */
+  html body, html body * {
+    -webkit-user-select: none !important;
+    user-select: none !important;
+    -webkit-touch-callout: none !important;
+  }
+  /* 统计页所有金额文字统一为与首页支出一致的橙红 #EA7F5B */
+  html body #statsPage .stats-overview-amount,
+  html body #statsPage .stats-overview-amount.negative,
+  html body #statsPage .stats-overview-amount .amt-cur,
+  html body #statsPage .stats-overview-amount .amt-num,
+  html body #statsPage .stats-overview-amount .amt-sign,
+  html body #statsPage .stats-overview-meta i,
+  html body #statsPage #trendTotal,
+  html body #statsPage .chart-value,
+  html body #statsPage #categoryList .category-value {
+    color: #EA7F5B !important;
+  }
+</style>
+<script>
+/* 系统长按菜单兜底：contextmenu / selectstart 全站拦掉（账单 500ms 长按走
+   pointer 事件，不受影响；input 的键盘输入也不受影响）。 */
+(function () {
+  document.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);
+  document.addEventListener('selectstart', function (e) { e.preventDefault(); }, true);
+})();
+</script>
 </head>
 
 <body class="nm-no-liquid">
@@ -5943,12 +5974,24 @@ window.Haptic = (function(){
   /* 一次连续振动，不分段：数组只有一项，马达从头到尾不停。
      数值 = 上一版两段振动时长之和，强度不变、节奏更利落。 */
   var patterns = { page: [40], snap: [40], select: [30] };
+  /* Android System WebView 不实现 Vibration API（navigator.vibrate 恒不存在），
+     所以装成 APK 后反馈会「消失」。Capacitor 的 @capacitor/haptics 插件通过
+     native-bridge 暴露 nativeCallback，直接走原生 Vibrator / VibrationEffect：
+       Haptics.vibrate({ duration: ms }) → createOneShot(ms, DEFAULT_AMPLITUDE)
+     浏览器 / PWA 仍降级回 navigator.vibrate，两者只触发其一，不会双震。 */
+  function nativeVibrate(ms){
+    var cap = window.Capacitor;
+    if (!cap || typeof cap.nativeCallback !== 'function') return false;
+    try { cap.nativeCallback('Haptics', 'vibrate', { duration: ms }); return true; }
+    catch (e) { return false; }
+  }
   function tap(kind){
     if (!enabled) return 0;
     var now = (window.performance && performance.now) ? performance.now() : Date.now();
     if (now - last < 60) return 0;               // 同一手势只震一次
     last = now;
     var p = patterns[kind] || patterns.select;
+    if (nativeVibrate(p[0])) return p[0];
     try { if (navigator.vibrate) navigator.vibrate(p); else return -1; }
     catch (e) { return -1; }
     return p[0];
@@ -5958,7 +6001,10 @@ window.Haptic = (function(){
     patterns: patterns,
     get enabled(){ return enabled; },
     set enabled(v){ enabled = !!v; },
-    get supported(){ return !!navigator.vibrate; }
+    get supported(){
+      return !!(window.Capacitor && typeof window.Capacitor.nativeCallback === 'function')
+        || !!navigator.vibrate;
+    }
   };
 })();
 </script>
