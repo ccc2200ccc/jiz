@@ -1,0 +1,12 @@
+{
+	"appId": "com.yiji.ledger",
+	"appName": "一记",
+	"webDir": "www",
+	"android": {
+		"backgroundColor": "#F4F4F4",
+		"allowMixedContent": false
+	},
+	"server": {
+		"androidScheme": "https"
+	}
+}
